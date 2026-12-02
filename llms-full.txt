@@ -1,7 +1,7 @@
 # wexCommerce - Full Documentation Context
 
 > Auto-generated full documentation context compiled from the wexCommerce Wiki.
-> Generated on: 2026-11-29T21:26:47Z
+> Generated on: 2026-12-02T14:54:17Z
 
 ---
 
@@ -1093,7 +1093,7 @@ docker compose up --build --force-recreate --no-deps api nginx-admin nginx-front
 
 wexCommerce is cross-platform and can run and be installed on Windows, Linux and macOS.
 
-Before we begin, make sure you have at least 1GB of SWAP memory on your server. You can add it with this [script](https://github.com/aelassas/bookcars/blob/main/__scripts/swap.sh). If you add SWAP memory, you can use your own MongoDB server by installing [MongoDB Community Edition](https://www.mongodb.com/docs/manual/tutorial/install-mongodb-on-ubuntu/).
+Before we begin, make sure you have at least 1GB of SWAP memory on your server. You can add it with this [script](https://github.com/aelassas/wexcommerce/blob/main/__scripts/swap.sh). If you add SWAP memory, you can use your own MongoDB server by installing [MongoDB Community Edition](https://www.mongodb.com/docs/manual/tutorial/install-mongodb-on-ubuntu/).
 
 Below are the installation instructions on Linux.
 
