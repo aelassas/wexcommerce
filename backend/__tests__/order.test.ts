@@ -65,18 +65,22 @@ afterAll(async () => {
 //
 // Unit tests
 //
-
 describe('POST /api/checkout', () => {
   it('should checkout', async () => {
     // init
     const product = await Product.findById(PRODUCT_ID)
+    const withdrawalDelivery = (await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Withdrawal }))!
+    const shippingDelivery = (await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Shipping }))!
+    const codPaymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.Cod }))!
+    const wireTransferPaymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.WireTransfer }))!
+    const creditCardPaymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.CreditCard }))!
 
     // test success (cod)
     const payload: wexcommerceTypes.CheckoutPayload = {
       order: {
         user: USER_ID,
-        deliveryType: (await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Withdrawal }))!._id.toString(),
-        paymentType: (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.Cod }))!._id.toString(),
+        deliveryType: withdrawalDelivery._id.toString(),
+        paymentType: codPaymentType._id.toString(),
         total: product!.price,
         status: wexcommerceTypes.OrderStatus.Pending,
         orderItems: [{ product: PRODUCT_ID, quantity: 1 }],
@@ -147,21 +151,22 @@ describe('POST /api/checkout', () => {
     // test success (Shipping, WireTransfer)
     payload.order.user = USER_ID
     payload.user = undefined
-    payload.order.deliveryType = (await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Shipping }))!._id.toString()
-    payload.order.paymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.WireTransfer }))!._id.toString()
+    payload.order.deliveryType = shippingDelivery._id.toString()
+    payload.order.paymentType = wireTransferPaymentType._id.toString()
     res = await request(app)
       .post('/api/checkout')
       .send(payload)
     expect(res.statusCode).toBe(200)
     expect(res.body.orderId).toBeTruthy()
     order = await Order.findById(res.body.orderId)
+    const expectedShippingTotal = Number.parseFloat((product!.price + Number(shippingDelivery.price)).toFixed(2))
+    expect(order!.total).toBe(expectedShippingTotal)
     await testHelper.deleteNotifications(order!._id.toString())
     await OrderItem.deleteMany({ _id: { $in: order!.orderItems as mongoose.Types.ObjectId[] } })
     await order!.deleteOne()
 
     // test success (stripe with no payment intent)
-    const crediCardPaymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.CreditCard }))!._id.toString()
-    payload.order.paymentType = crediCardPaymentType
+    payload.order.paymentType = creditCardPaymentType._id.toString()
     payload.paymentIntentId = undefined
     SESSION_ID = testHelper.GetRandromObjectIdAsString()
     payload.sessionId = SESSION_ID
@@ -173,16 +178,18 @@ describe('POST /api/checkout', () => {
     TEMP_ORDER_ID = res.body.orderId
     await testHelper.deleteNotifications(TEMP_ORDER_ID)
 
-    // test failure (stripe with payment intent)
+    // test failure (stripe with unconfirmed payment intent)
     const receiptEmail = testHelper.GetRandomEmail()
     const paymentIntentPayload: wexcommerceTypes.CreatePaymentPayload = {
-      amount: 234,
-      currency: 'usd',
+      amount: expectedShippingTotal,
+      currency: env.BASE_CURRENCY.toLowerCase(),
       receiptEmail,
       customerName: 'John Doe',
       description: 'wexCommerce Testing Service',
       locale: 'en',
       name: 'Test',
+      orderItems: [{ product: PRODUCT_ID, quantity: 1 }],
+      deliveryType: shippingDelivery._id.toString(),
     }
     res = await request(app)
       .post('/api/create-payment-intent')
@@ -198,7 +205,7 @@ describe('POST /api/checkout', () => {
       .send(payload)
     expect(res.statusCode).toBe(400)
 
-    // test success (stripe with payment intent)
+    // test success (stripe with confirmed payment intent)
     await stripeAPI.paymentIntents.confirm(paymentIntentId, {
       payment_method: 'pm_card_visa',
     })
@@ -208,6 +215,8 @@ describe('POST /api/checkout', () => {
     expect(res.statusCode).toBe(200)
     expect(res.body.orderId).toBeTruthy()
     order = await Order.findById(res.body.orderId)
+    expect(order!.status).toBe(wexcommerceTypes.OrderStatus.Paid)
+    expect(order!.total).toBe(expectedShippingTotal)
     await testHelper.deleteNotifications(order!._id.toString())
     await OrderItem.deleteMany({ _id: { $in: order!.orderItems as mongoose.Types.ObjectId[] } })
     await order!.deleteOne()
@@ -216,6 +225,9 @@ describe('POST /api/checkout', () => {
       await stripeAPI.customers.del(customerId)
     }
     payload.paymentIntentId = undefined
+
+    // Restore product stock after PaymentIntent purchase
+    await Product.updateOne({ _id: PRODUCT_ID }, { quantity: 2, soldOut: false })
 
     // test success (stripe and user verified)
     await User.updateOne({ _id: USER_ID }, { verified: true })
@@ -228,6 +240,137 @@ describe('POST /api/checkout', () => {
     await testHelper.deleteNotifications(order!._id.toString())
     await OrderItem.deleteMany({ _id: { $in: order!.orderItems as mongoose.Types.ObjectId[] } })
     await order!.deleteOne()
+
+    // test security: manipulated client total is ignored across COD, Wire Transfer, and Checkout Session
+    for (const pt of [codPaymentType, wireTransferPaymentType, creditCardPaymentType]) {
+      const manipulatedSessionId = pt._id.equals(creditCardPaymentType._id) ? testHelper.GetRandromObjectIdAsString() : undefined
+      res = await request(app)
+        .post('/api/checkout')
+        .send({
+          order: {
+            user: USER_ID,
+            deliveryType: shippingDelivery._id.toString(),
+            paymentType: pt._id.toString(),
+            total: 0.5, // manipulated total
+            status: wexcommerceTypes.OrderStatus.Pending,
+            orderItems: [{ product: PRODUCT_ID, quantity: 2 }],
+          },
+          sessionId: manipulatedSessionId,
+        })
+      expect(res.statusCode).toBe(200)
+      const createdOrder = await Order.findById(res.body.orderId)
+      const expectedTwoQtyTotal = Number.parseFloat((product!.price * 2 + Number(shippingDelivery.price)).toFixed(2))
+      expect(createdOrder!.total).toBe(expectedTwoQtyTotal)
+      await testHelper.deleteNotifications(createdOrder!._id.toString())
+      await OrderItem.deleteMany({ _id: { $in: createdOrder!.orderItems as mongoose.Types.ObjectId[] } })
+      await createdOrder!.deleteOne()
+    }
+
+    // test security: underpaid PaymentIntent and replayed PaymentIntent are rejected
+    const cheapProduct = new Product({
+      name: 'Cheap Item',
+      description: 'Description',
+      categories: [CATEGORY_ID],
+      price: 5,
+      quantity: 5,
+    })
+    await cheapProduct.save()
+
+    try {
+      const cheapPiRes = await request(app)
+        .post('/api/create-payment-intent')
+        .send({
+          amount: 5,
+          currency: env.BASE_CURRENCY.toLowerCase(),
+          receiptEmail: testHelper.GetRandomEmail(),
+          customerName: 'Attacker',
+          description: 'Cheap payment',
+          locale: 'en',
+          name: 'Cheap',
+          orderItems: [{ product: cheapProduct._id.toString(), quantity: 1 }],
+          deliveryType: withdrawalDelivery._id.toString(),
+        })
+      expect(cheapPiRes.statusCode).toBe(200)
+      await stripeAPI.paymentIntents.confirm(cheapPiRes.body.paymentIntentId, {
+        payment_method: 'pm_card_visa',
+      })
+
+      // Attempt to buy expensive product with underpaid PaymentIntent
+      res = await request(app)
+        .post('/api/checkout')
+        .send({
+          order: {
+            user: USER_ID,
+            deliveryType: shippingDelivery._id.toString(),
+            paymentType: creditCardPaymentType._id.toString(),
+            total: 5,
+            status: wexcommerceTypes.OrderStatus.Pending,
+            orderItems: [{ product: PRODUCT_ID, quantity: 1 }],
+          },
+          paymentIntentId: cheapPiRes.body.paymentIntentId,
+          customerId: cheapPiRes.body.customerId,
+        })
+      expect(res.statusCode).toBe(400)
+
+      // Legitimate checkout consuming the PaymentIntent once
+      res = await request(app)
+        .post('/api/checkout')
+        .send({
+          order: {
+            user: USER_ID,
+            deliveryType: withdrawalDelivery._id.toString(),
+            paymentType: creditCardPaymentType._id.toString(),
+            total: 5,
+            status: wexcommerceTypes.OrderStatus.Pending,
+            orderItems: [{ product: cheapProduct._id.toString(), quantity: 1 }],
+          },
+          paymentIntentId: cheapPiRes.body.paymentIntentId,
+          customerId: cheapPiRes.body.customerId,
+        })
+      expect(res.statusCode).toBe(200)
+      const legitimateOrder = await Order.findById(res.body.orderId)
+
+      // Replay of the same PaymentIntent on a second order must fail
+      res = await request(app)
+        .post('/api/checkout')
+        .send({
+          order: {
+            user: USER_ID,
+            deliveryType: withdrawalDelivery._id.toString(),
+            paymentType: creditCardPaymentType._id.toString(),
+            total: 5,
+            status: wexcommerceTypes.OrderStatus.Pending,
+            orderItems: [{ product: cheapProduct._id.toString(), quantity: 1 }],
+          },
+          paymentIntentId: cheapPiRes.body.paymentIntentId,
+          customerId: cheapPiRes.body.customerId,
+        })
+      expect(res.statusCode).toBe(400)
+
+      await testHelper.deleteNotifications(legitimateOrder!._id.toString())
+      await OrderItem.deleteMany({ _id: { $in: legitimateOrder!.orderItems as mongoose.Types.ObjectId[] } })
+      await legitimateOrder!.deleteOne()
+      await stripeAPI.customers.del(cheapPiRes.body.customerId)
+    } finally {
+      await cheapProduct.deleteOne()
+    }
+
+    // test failure (invalid quantity or insufficient stock)
+    for (const invalidQty of [0, -1, 999]) {
+      res = await request(app)
+        .post('/api/checkout')
+        .send({
+          order: {
+            user: USER_ID,
+            deliveryType: withdrawalDelivery._id.toString(),
+            paymentType: codPaymentType._id.toString(),
+            total: 10,
+            status: wexcommerceTypes.OrderStatus.Pending,
+            orderItems: [{ product: PRODUCT_ID, quantity: invalidQty }],
+          },
+        })
+      expect(res.statusCode).toBe(400)
+    }
 
     // test failure (user not found)
     payload.order.user = testHelper.GetRandromObjectIdAsString()

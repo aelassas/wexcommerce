@@ -7,6 +7,7 @@ import i18n from '../lang/i18n'
 import * as env from '../config/env.config'
 import User from '../models/User'
 import Token from '../models/Token'
+import Product from '../models/Product'
 import Order from '../models/Order'
 import OrderItem from '../models/OrderItem'
 import Notification from '../models/Notification'
@@ -114,6 +115,64 @@ export const notify = async (adminEmail: string, __order: env.Order, _user: env.
 }
 
 /**
+ * Validate order items and delivery type, and compute authoritative server-side order total.
+ *
+ * @async
+ * @param {wexcommerceTypes.OrderItem[] | undefined} orderItems
+ * @param {string | undefined} deliveryTypeId
+ * @returns {Promise<number>}
+ */
+export const calculateOrderTotal = async (
+  orderItems: wexcommerceTypes.OrderItem[] | undefined,
+  deliveryTypeId: string | undefined,
+): Promise<number> => {
+  if (!Array.isArray(orderItems) || orderItems.length === 0) {
+    throw new Error('Order items are required')
+  }
+
+  if (!deliveryTypeId || !helper.isValidObjectId(deliveryTypeId)) {
+    throw new Error('Delivery type id not valid')
+  }
+
+  const deliveryType = await DeliveryType.findById(deliveryTypeId)
+  if (!deliveryType) {
+    throw new Error(`Delivery type ${deliveryTypeId} not found`)
+  }
+
+  // Aggregate requested quantities per product to enforce stock limits accurately
+  const requestedQuantities = new Map<string, number>()
+  for (const item of orderItems) {
+    const productId = item.product?.toString()
+    if (!productId || !helper.isValidObjectId(productId)) {
+      throw new Error('Product id not valid')
+    }
+    if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+      throw new Error(`Invalid quantity for product ${productId}`)
+    }
+    requestedQuantities.set(productId, (requestedQuantities.get(productId) || 0) + item.quantity)
+  }
+
+  let subtotal = 0
+  for (const [productId, quantity] of requestedQuantities.entries()) {
+    const product = await Product.findById(productId)
+    if (!product) {
+      throw new Error(`Product ${productId} not found`)
+    }
+    if (product.soldOut || product.quantity < quantity) {
+      throw new Error(`Product ${productId} is sold out or has insufficient stock`)
+    }
+    subtotal += product.price * quantity
+  }
+
+  const total = Number.parseFloat((subtotal + Number(deliveryType.price)).toFixed(2))
+  if (total <= 0) {
+    throw new Error('Order total must be greater than zero')
+  }
+
+  return total
+}
+
+/**
  * Checkout.
  *
  * @async
@@ -176,19 +235,48 @@ export const checkout = async (req: Request, res: Response) => {
       throw new Error('User not found')
     }
 
+    const paymentTypeId = typeof order.paymentType === 'string' ? order.paymentType : order.paymentType?._id
+    if (!paymentTypeId || !helper.isValidObjectId(paymentTypeId)) {
+      throw new Error('Payment type id not valid')
+    }
+
+    const paymentTypeDoc = await PaymentType.findById(paymentTypeId)
+    if (!paymentTypeDoc) {
+      throw new Error(`Payment type ${paymentTypeId} not found`)
+    }
+
+    const deliveryTypeId = typeof order.deliveryType === 'string' ? order.deliveryType : order.deliveryType?._id
+    const deliveryTypeDoc = deliveryTypeId && helper.isValidObjectId(deliveryTypeId)
+      ? await DeliveryType.findById(deliveryTypeId)
+      : null
+    if (!deliveryTypeDoc) {
+      throw new Error(`Delivery type ${deliveryTypeId} not found`)
+    }
+
+    const rawOrderItems = Array.isArray(order.orderItems)
+      && order.orderItems.every((item): item is wexcommerceTypes.OrderItem => typeof item === 'object' && item !== null && 'product' in item)
+      ? order.orderItems
+      : undefined
+
+    // Compute authoritative total server-side for all payment types (Stripe, PayPal, COD, Wire Transfer)
+    const serverTotal = await calculateOrderTotal(rawOrderItems, deliveryTypeId)
+
     // order
     const _order: wexcommerceTypes.OrderInfo = {
       user: _user!._id.toString(),
-      paymentType: order.paymentType,
-      deliveryType: order.deliveryType,
-      total: order.total,
+      paymentType: paymentTypeId,
+      deliveryType: deliveryTypeId,
+      total: serverTotal,
       status: wexcommerceTypes.OrderStatus.Pending,
     }
 
     // order.orderItems
     const __orderItems: string[] = []
-    for (const orderItem of order.orderItems!) {
-      const _orderItem = new OrderItem(orderItem)
+    for (const orderItem of rawOrderItems!) {
+      const _orderItem = new OrderItem({
+        product: orderItem.product,
+        quantity: orderItem.quantity,
+      })
       await _orderItem.save()
       await _orderItem.populate<{ product: env.Product }>('product')
       orderItems.push(_orderItem)
@@ -196,9 +284,10 @@ export const checkout = async (req: Request, res: Response) => {
     }
     _order.orderItems = __orderItems
 
-    const paymentType = (await PaymentType.findById(order.paymentType))!.name
-    const deliveryType = (await DeliveryType.findById(order.deliveryType))!.name
+    const paymentType = paymentTypeDoc.name
+    const deliveryType = deliveryTypeDoc.name
 
+    let paidViaPaymentIntent = false
     if (paymentType === wexcommerceTypes.PaymentType.CreditCard) {
       const { payPal, paymentIntentId, sessionId } = body
 
@@ -211,16 +300,31 @@ export const checkout = async (req: Request, res: Response) => {
       }
 
       if (paymentIntentId) {
+        const existingOrder = await Order.findOne({ paymentIntentId })
+        if (existingOrder) {
+          throw new Error(`Payment intent ${paymentIntentId} has already been used`)
+        }
+
         const paymentIntent = await stripeAPI.paymentIntents.retrieve(paymentIntentId)
         if (paymentIntent.status !== 'succeeded') {
           throw new Error(`Payment failed: ${paymentIntent.status}`)
         }
 
+        if (paymentIntent.currency?.toLowerCase() !== env.BASE_CURRENCY.toLowerCase()) {
+          throw new Error(`Payment currency mismatch: expected ${env.BASE_CURRENCY}, got ${paymentIntent.currency}`)
+        }
+
+        const expectedAmountCents = helper.toCents(serverTotal)
+        if (paymentIntent.amount !== expectedAmountCents) {
+          throw new Error(`Payment amount mismatch: expected ${expectedAmountCents}, got ${paymentIntent.amount}`)
+        }
+
         _order.paymentIntentId = paymentIntentId
         _order.status = wexcommerceTypes.OrderStatus.Paid
+        paidViaPaymentIntent = true
       } else {
         //
-        // Orders created from checkout with Stripe are temporary
+        // Orders created from checkout with Stripe/PayPal are temporary
         // and are automatically deleted if the payment checkout session expires.
         //
         let expireAt = new Date()
@@ -238,7 +342,7 @@ export const checkout = async (req: Request, res: Response) => {
 
         if (!_user.verified) {
           //
-          // Non verified and active users created from checkout with Stripe are temporary
+          // Non verified and active users created from checkout with Stripe/PayPal are temporary
           // and are automatically deleted if the payment checkout session expires.
           //
           expireAt = new Date()
@@ -253,7 +357,29 @@ export const checkout = async (req: Request, res: Response) => {
     __order = new Order(_order)
     await __order.save()
 
-    if (paymentType !== wexcommerceTypes.PaymentType.CreditCard) {
+    if (paidViaPaymentIntent) {
+      // Update product stock quantities
+      for (const orderItem of orderItems) {
+        const product = await Product.findById(orderItem.product)
+        if (!product) {
+          throw new Error(`Product ${orderItem.product} not found`)
+        }
+        product.quantity -= orderItem.quantity
+        if (product.quantity <= 0) {
+          product.soldOut = true
+          product.quantity = 0
+        }
+        await product.save()
+        orderItem.product = product
+      }
+
+      try {
+        await confirm(_user, __order, orderItems, settings, paymentType, deliveryType)
+        await notify(env.ADMIN_EMAIL, __order, _user, settings)
+      } catch (notifyErr) {
+        logger.error(`[order.checkout] Order ${__order._id.toString()} paid, but sending emails or notifications failed`, notifyErr)
+      }
+    } else if (paymentType !== wexcommerceTypes.PaymentType.CreditCard) {
       // user confirmation email
       await confirm(_user, __order, orderItems, settings, paymentType, deliveryType)
 

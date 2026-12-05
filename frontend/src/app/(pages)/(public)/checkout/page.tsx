@@ -265,6 +265,13 @@ const Checkout: React.FC = () => {
         }
       }
 
+     // order items & delivery type
+      const orderItems: wexcommerceTypes.OrderItem[] = cart!
+        .cartItems
+        .filter(ci => !ci.product.soldOut)
+        .map(ci => ({ product: ci.product._id!, quantity: ci.quantity }))
+      const deliveryTypeId = deliveryTypes.find(dt => dt.name === deliveryType)?._id || ''
+
       //
       // Stripe Payment Gateway
       //
@@ -285,6 +292,8 @@ const Checkout: React.FC = () => {
             name,
             description,
             customerName: (!authenticated ? fullName : user.fullName) as string,
+            orderItems,
+            deliveryType: deliveryTypeId,
           }
           const res = await StripeService.createCheckoutSession(payload)
           setClientSecret(res.clientSecret)
@@ -297,14 +306,9 @@ const Checkout: React.FC = () => {
       }
 
       // order
-      const orderItems: wexcommerceTypes.OrderItem[] = cart!
-        .cartItems
-        .filter(ci => !ci.product.soldOut)
-        .map(ci => ({ product: ci.product._id!, quantity: ci.quantity }))
-
       const order: wexcommerceTypes.OrderInfo = {
         paymentType: paymentTypes.find(pt => pt.name === paymentType)?._id || '',
-        deliveryType: deliveryTypes.find(dt => dt.name === deliveryType)?._id || '',
+        deliveryType: deliveryTypeId,
         total,
         orderItems,
       }

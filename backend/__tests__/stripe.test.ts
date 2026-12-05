@@ -34,166 +34,225 @@ afterAll(async () => {
 
 describe('POST /api/create-checkout-session', () => {
   it('should create checkout session', async () => {
-    jest.resetModules()
-    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
-      default: {
-        customers: {
-          list: jest.fn(() =>
-            Promise.resolve({
-              data: [{ id: 'cus_123', email: receiptEmail }],
-            })
-          ),
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'cus_new_456',
-              email: 'new@example.com',
-              name: 'John Doe',
-            })
-          ),
-        },
-        checkout: {
-          sessions: {
-            create: jest.fn(() =>
-              Promise.resolve({
-                id: 'cs_test_123',
-                status: 'open',
-                url: 'https://mocked-stripe-session.com',
-                client_secret: nanoid(),
-              })
-            ),
-          },
-        },
-      },
-    }))
-    let stripeAPI = (await import('../src/payment/stripe.js')).default
+    const product = new Product({
+      name: 'Stripe Checkout Test Product',
+      description: 'Description',
+      categories: [testHelper.GetRandromObjectIdAsString()],
+      price: 100,
+      quantity: 5,
+    })
+    await product.save()
+    const deliveryType = await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Shipping })
+    expect(deliveryType).not.toBeNull()
+    const expectedCents = Math.round((product.price * 2 + Number(deliveryType!.price)) * 100)
 
-    let session = await stripeAPI.checkout.sessions.create({})
-
-    expect(session.id).toBe('cs_test_123')
-    expect(stripeAPI.checkout.sessions.create).toHaveBeenCalled()
-
-    // test success (create checkout session with non existant user)
     let receiptEmail = testHelper.GetRandomEmail()
-    let payload: wexcommerceTypes.CreatePaymentPayload = {
-      amount: 234,
+    const payload: wexcommerceTypes.CreatePaymentPayload = {
+      amount: 0.5, // Client sends manipulated minimum amount; server computes 100 * 2 + deliveryType.price
       currency: env.BASE_CURRENCY.toLowerCase(),
       receiptEmail,
       customerName: 'John Doe',
       locale: 'en',
       name: 'BMW X1',
       description: 'wexCommerce Testing Service',
+      orderItems: [{ product: product._id.toString(), quantity: 2 }],
+      deliveryType: deliveryType!._id.toString(),
     }
-    let res = await request(app)
-      .post('/api/create-checkout-session')
-      .send(payload)
-    expect(res.statusCode).toBe(200)
-    expect(res.body.sessionId).not.toBeNull()
-    expect(res.body.customerId).not.toBeNull()
 
-    // test success (create checkout session with existant user)
     try {
+      const mockSessionCreate = jest.fn(() =>
+        Promise.resolve({
+          id: 'cs_test_123',
+          status: 'open',
+          url: 'https://mocked-stripe-session.com',
+          client_secret: nanoid(),
+        })
+      )
+
+      jest.resetModules()
+      await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+        default: {
+          customers: {
+            list: jest.fn(() =>
+              Promise.resolve({
+                data: [{ id: 'cus_123', email: receiptEmail }],
+              })
+            ),
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'cus_new_456',
+                email: 'new@example.com',
+                name: 'John Doe',
+              })
+            ),
+          },
+          checkout: {
+            sessions: {
+              create: mockSessionCreate,
+            },
+          },
+        },
+      }))
+      let stripeAPI = (await import('../src/payment/stripe.js')).default
+
+      let session = await stripeAPI.checkout.sessions.create({})
+
+      expect(session.id).toBe('cs_test_123')
+      expect(stripeAPI.checkout.sessions.create).toHaveBeenCalled()
+      mockSessionCreate.mockClear()
+
+      // test success (create checkout session with existing customer and server-calculated amount)
+      let res = await request(app)
+        .post('/api/create-checkout-session')
+        .send(payload)
+      expect(res.statusCode).toBe(200)
+      expect(res.body.sessionId).not.toBeNull()
+      expect(res.body.customerId).not.toBeNull()
+      expect(mockSessionCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          line_items: [
+            expect.objectContaining({
+              price_data: expect.objectContaining({
+                unit_amount: expectedCents,
+                currency: env.BASE_CURRENCY.toLowerCase(),
+              }),
+              quantity: 1,
+            }),
+          ],
+        })
+      )
+
+      // test success (create checkout session using existing orderId)
+      const existingOrder = new Order({
+        user: testHelper.GetRandromObjectId(),
+        deliveryType: deliveryType!._id,
+        paymentType: testHelper.GetRandromObjectId(),
+        total: 150,
+        status: wexcommerceTypes.OrderStatus.Pending,
+      })
+      await existingOrder.save()
+      mockSessionCreate.mockClear()
+
+      res = await request(app)
+        .post('/api/create-checkout-session')
+        .send({
+          ...payload,
+          amount: 0.5,
+          orderId: existingOrder._id.toString(),
+          orderItems: undefined,
+          deliveryType: undefined,
+        })
+      expect(res.statusCode).toBe(200)
+      expect(mockSessionCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          line_items: [
+            expect.objectContaining({
+              price_data: expect.objectContaining({
+                unit_amount: 15000,
+              }),
+            }),
+          ],
+        })
+      )
+      await existingOrder.deleteOne()
+
+      // test success (create new customer)
+      jest.resetModules()
+      await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+        default: {
+          customers: {
+            list: jest.fn(() =>
+              Promise.resolve({
+                data: [],
+              })
+            ),
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'cus_new_456',
+                email: 'new@example.com',
+                name: 'John Doe',
+              })
+            ),
+          },
+          checkout: {
+            sessions: {
+              create: jest.fn(() =>
+                Promise.resolve({
+                  id: 'cs_test_123',
+                  status: 'open',
+                  url: 'https://mocked-stripe-session.com',
+                  client_secret: nanoid(),
+                })
+              ),
+            },
+          },
+        },
+      }))
+      stripeAPI = (await import('../src/payment/stripe.js')).default
+
+      session = await stripeAPI.checkout.sessions.create({})
+
+      expect(session.id).toBe('cs_test_123')
+      expect(stripeAPI.checkout.sessions.create).toHaveBeenCalled()
+
+      receiptEmail = testHelper.GetRandomEmail()
       res = await request(app)
         .post('/api/create-checkout-session')
         .send(payload)
       expect(res.statusCode).toBe(200)
       expect(res.body.sessionId).not.toBeNull()
       expect(res.body.customerId).not.toBeNull()
-    } catch (err) {
-      console.error(err)
+
+      // test failure (missing orderItems and orderId)
+      res = await request(app)
+        .post('/api/create-checkout-session')
+        .send({
+          ...payload,
+          orderItems: undefined,
+          deliveryType: undefined,
+        })
+      expect(res.statusCode).toBe(400)
+
+      // test failure (create checkout sessions failure)
+      jest.resetModules()
+      await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+        default: {
+          customers: {
+            list: jest.fn(() =>
+              Promise.reject(new Error('Stripe error'))
+            ),
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'cus_new_456',
+                email: 'new@example.com',
+                name: 'John Doe',
+              })
+            ),
+          },
+          checkout: {
+            sessions: {
+              create: jest.fn(() =>
+                Promise.resolve({
+                  id: 'cs_test_123',
+                  status: 'open',
+                  url: 'https://mocked-stripe-session.com',
+                  client_secret: nanoid(),
+                })
+              ),
+            },
+          },
+        },
+      }))
+      stripeAPI = (await import('../src/payment/stripe.js')).default
+      payload.receiptEmail = 'xxxxxxxxxxxxxxx'
+      res = await request(app)
+        .post('/api/create-checkout-session')
+        .send(payload)
+      expect(res.statusCode).toBe(400)
+      expect(res.body).toStrictEqual({})
     } finally {
-      // const customers = await stripeAPI.customers.list({ email: receiptEmail })
-      // if (customers.data.length > 0) {
-      //   for (const customer of customers.data) {
-      //     await stripeAPI.customers.del(customer._id.toString())
-      //   }
-      // }
+      await product.deleteOne()
     }
-
-    // test success (create new user)
-    jest.resetModules()
-    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
-      default: {
-        customers: {
-          list: jest.fn(() =>
-            Promise.resolve({
-              data: [],
-            })
-          ),
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'cus_new_456',
-              email: 'new@example.com',
-              name: 'John Doe',
-            })
-          ),
-        },
-        checkout: {
-          sessions: {
-            create: jest.fn(() =>
-              Promise.resolve({
-                id: 'cs_test_123',
-                status: 'open',
-                url: 'https://mocked-stripe-session.com',
-                client_secret: nanoid(),
-              })
-            ),
-          },
-        },
-      },
-    }))
-    stripeAPI = (await import('../src/payment/stripe.js')).default
-
-    session = await stripeAPI.checkout.sessions.create({})
-
-    expect(session.id).toBe('cs_test_123')
-    expect(stripeAPI.checkout.sessions.create).toHaveBeenCalled()
-
-    // test success (create checkout session with non existant user)
-    receiptEmail = testHelper.GetRandomEmail()
-    res = await request(app)
-      .post('/api/create-checkout-session')
-      .send(payload)
-    expect(res.statusCode).toBe(200)
-    expect(res.body.sessionId).not.toBeNull()
-    expect(res.body.customerId).not.toBeNull()
-
-    // test failure (create checkout sessions failure)
-    jest.resetModules()
-    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
-      default: {
-        customers: {
-          list: jest.fn(() =>
-            Promise.reject(new Error('Stripe error'))
-          ),
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'cus_new_456',
-              email: 'new@example.com',
-              name: 'John Doe',
-            })
-          ),
-        },
-        checkout: {
-          sessions: {
-            create: jest.fn(() =>
-              Promise.resolve({
-                id: 'cs_test_123',
-                status: 'open',
-                url: 'https://mocked-stripe-session.com',
-                client_secret: nanoid(),
-              })
-            ),
-          },
-        },
-      },
-    }))
-    stripeAPI = (await import('../src/payment/stripe.js')).default
-    payload.receiptEmail = 'xxxxxxxxxxxxxxx'
-    res = await request(app)
-      .post('/api/create-checkout-session')
-      .send(payload)
-    expect(res.statusCode).toBe(400)
-    expect(res.body).toStrictEqual({})
   })
 })
 
@@ -533,168 +592,196 @@ describe('POST /api/check-checkout-session/:sessionId', () => {
 
 describe('POST /api/create-payment-intent', () => {
   it('should create payment intents', async () => {
-    jest.resetModules()
-    const receiptEmail = testHelper.GetRandomEmail()
-    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
-      default: {
-        customers: {
-          list: jest.fn(() =>
-            Promise.resolve({
-              data: [{ id: 'cus_123', email: receiptEmail }],
-            })
-          ),
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'cus_new_456',
-              email: 'new@example.com',
-              name: 'John Doe',
-            })
-          ),
-        },
-        paymentIntents: {
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'pi_123456',
-              status: 'succeeded',
-              clientSecret: nanoid(),
-            })
-          ),
-        },
-      },
-    }))
-    let stripeAPI = (await import('../src/payment/stripe.js')).default
-
-    let customer = await stripeAPI.customers.create({
-      email: 'new@example.com',
-      name: 'John Doe',
+    const product = new Product({
+      name: 'Stripe PaymentIntent Test Product',
+      description: 'Description',
+      categories: [testHelper.GetRandromObjectIdAsString()],
+      price: 100,
+      quantity: 5,
     })
+    await product.save()
+    const deliveryType = await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Shipping })
+    expect(deliveryType).not.toBeNull()
+    const expectedCents = Math.round((product.price * 2 + Number(deliveryType!.price)) * 100)
 
-    expect(customer.id).toBe('cus_new_456')
-    expect(stripeAPI.customers.create).toHaveBeenCalled()
-
-    //
-    // Test create payment intent with non existant user
-    //
-    const payload: wexcommerceTypes.CreatePaymentPayload = {
-      amount: 234,
-      currency: env.BASE_CURRENCY.toLowerCase(),
-      receiptEmail,
-      customerName: 'John Doe',
-      locale: 'en',
-      name: 'wexCommerce Testing Service',
-      description: '',
-    }
-    let res = await request(app)
-      .post('/api/create-payment-intent')
-      .send(payload)
-    expect(res.statusCode).toBe(200)
-    expect(res.body.paymentIntentId).not.toBeNull()
-    expect(res.body.customerId).not.toBeNull()
-
-    //
-    // Test create payment intent with existant user
-    //
     try {
+      const mockPaymentIntentCreate = jest.fn(() =>
+        Promise.resolve({
+          id: 'pi_123456',
+          status: 'succeeded',
+          clientSecret: nanoid(),
+        })
+      )
+
+      jest.resetModules()
+      const receiptEmail = testHelper.GetRandomEmail()
+      await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+        default: {
+          customers: {
+            list: jest.fn(() =>
+              Promise.resolve({
+                data: [{ id: 'cus_123', email: receiptEmail }],
+              })
+            ),
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'cus_new_456',
+                email: 'new@example.com',
+                name: 'John Doe',
+              })
+            ),
+          },
+          paymentIntents: {
+            create: mockPaymentIntentCreate,
+          },
+        },
+      }))
+      let stripeAPI = (await import('../src/payment/stripe.js')).default
+
+      let customer = await stripeAPI.customers.create({
+        email: 'new@example.com',
+        name: 'John Doe',
+      })
+
+      expect(customer.id).toBe('cus_new_456')
+      expect(stripeAPI.customers.create).toHaveBeenCalled()
+      mockPaymentIntentCreate.mockClear()
+
+      //
+      // Test create payment intent with existing user and server-calculated amount
+      //
+      const payload: wexcommerceTypes.CreatePaymentPayload = {
+        amount: 0.5, // Client sends manipulated minimum amount; server computes 100 * 2 + deliveryType.price
+        currency: env.BASE_CURRENCY.toLowerCase(),
+        receiptEmail,
+        customerName: 'John Doe',
+        locale: 'en',
+        name: 'wexCommerce Testing Service',
+        description: '',
+        orderItems: [{ product: product._id.toString(), quantity: 2 }],
+        deliveryType: deliveryType!._id.toString(),
+      }
+      let res = await request(app)
+        .post('/api/create-payment-intent')
+        .send(payload)
+      expect(res.statusCode).toBe(200)
+      expect(res.body.paymentIntentId).not.toBeNull()
+      expect(res.body.customerId).not.toBeNull()
+      expect(mockPaymentIntentCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: expectedCents,
+          currency: env.BASE_CURRENCY.toLowerCase(),
+        })
+      )
+
+      //
+      // Test create payment intent with existing user (second call)
+      //
       res = await request(app)
         .post('/api/create-payment-intent')
         .send(payload)
       expect(res.statusCode).toBe(200)
       expect(res.body.paymentIntentId).not.toBeNull()
       expect(res.body.customerId).not.toBeNull()
-    } catch (err) {
-      console.error(err)
+
+      //
+      // Test success (create user)
+      //
+      jest.resetModules()
+      await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+        default: {
+          customers: {
+            list: jest.fn(() =>
+              Promise.resolve({
+                data: [],
+              })
+            ),
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'cus_new_456',
+                email: 'new@example.com',
+                name: 'John Doe',
+              })
+            ),
+          },
+          paymentIntents: {
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'pi_123456',
+                status: 'succeeded',
+                clientSecret: nanoid(),
+              })
+            ),
+          },
+        },
+      }))
+      stripeAPI = (await import('../src/payment/stripe.js')).default
+
+      customer = await stripeAPI.customers.create({
+        email: 'new@example.com',
+        name: 'John Doe',
+      })
+
+      expect(customer.id).toBe('cus_new_456')
+      expect(stripeAPI.customers.create).toHaveBeenCalled()
+      res = await request(app)
+        .post('/api/create-payment-intent')
+        .send(payload)
+      expect(res.statusCode).toBe(200)
+      expect(res.body.paymentIntentId).not.toBeNull()
+      expect(res.body.customerId).not.toBeNull()
+
+      //
+      // Test failure (missing orderItems and orderId)
+      //
+      res = await request(app)
+        .post('/api/create-payment-intent')
+        .send({
+          ...payload,
+          orderItems: undefined,
+          deliveryType: undefined,
+        })
+      expect(res.statusCode).toBe(400)
+
+      //
+      // Test create payment intent failure
+      //
+      jest.resetModules()
+      await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+        default: {
+          customers: {
+            list: jest.fn(() =>
+              Promise.reject(new Error('Stripe Error'))
+            ),
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'cus_new_456',
+                email: 'new@example.com',
+                name: 'John Doe',
+              })
+            ),
+          },
+          paymentIntents: {
+            create: jest.fn(() =>
+              Promise.resolve({
+                id: 'pi_123456',
+                status: 'succeeded',
+                clientSecret: nanoid(),
+              })
+            ),
+          },
+        },
+      }))
+      stripeAPI = (await import('../src/payment/stripe.js')).default
+
+      payload.receiptEmail = 'xxxxxxxxxxxxxxx'
+      res = await request(app)
+        .post('/api/create-payment-intent')
+        .send(payload)
+      expect(res.statusCode).toBe(400)
+      expect(res.body).toStrictEqual({})
     } finally {
-      // const customers = await stripeAPI.customers.list({ email: receiptEmail })
-      // if (customers.data.length > 0) {
-      //   for (const customer of customers.data) {
-      //     await stripeAPI.customers.del(customer._id.toString())
-      //   }
-      // }
+      await product.deleteOne()
     }
-
-    //
-    // Test success (create user)
-    //
-    jest.resetModules()
-    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
-      default: {
-        customers: {
-          list: jest.fn(() =>
-            Promise.resolve({
-              data: [],
-            })
-          ),
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'cus_new_456',
-              email: 'new@example.com',
-              name: 'John Doe',
-            })
-          ),
-        },
-        paymentIntents: {
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'pi_123456',
-              status: 'succeeded',
-              clientSecret: nanoid(),
-            })
-          ),
-        },
-      },
-    }))
-    stripeAPI = (await import('../src/payment/stripe.js')).default
-
-    customer = await stripeAPI.customers.create({
-      email: 'new@example.com',
-      name: 'John Doe',
-    })
-
-    expect(customer.id).toBe('cus_new_456')
-    expect(stripeAPI.customers.create).toHaveBeenCalled()
-    res = await request(app)
-      .post('/api/create-payment-intent')
-      .send(payload)
-    expect(res.statusCode).toBe(200)
-    expect(res.body.paymentIntentId).not.toBeNull()
-    expect(res.body.customerId).not.toBeNull()
-
-    //
-    // Test create payment intent failure
-    //
-    jest.resetModules()
-    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
-      default: {
-        customers: {
-          list: jest.fn(() =>
-            Promise.reject(new Error('Stripe Error'))
-          ),
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'cus_new_456',
-              email: 'new@example.com',
-              name: 'John Doe',
-            })
-          ),
-        },
-        paymentIntents: {
-          create: jest.fn(() =>
-            Promise.resolve({
-              id: 'pi_123456',
-              status: 'succeeded',
-              clientSecret: nanoid(),
-            })
-          ),
-        },
-      },
-    }))
-    stripeAPI = (await import('../src/payment/stripe.js')).default
-
-    payload.receiptEmail = 'xxxxxxxxxxxxxxx'
-    res = await request(app)
-      .post('/api/create-payment-intent')
-      .send(payload)
-    expect(res.statusCode).toBe(400)
-    expect(res.body).toStrictEqual({})
   })
 })

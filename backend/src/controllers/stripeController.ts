@@ -15,6 +15,28 @@ import DeliveryType from '../models/DeliveryType'
 import * as orderController from './orderController'
 
 /**
+ * Resolve the server-side payment amount for a given order or order items.
+ *
+ * @async
+ * @param {wexcommerceTypes.CreatePaymentPayload} payload 
+ * @returns {Promise<number>} 
+ */
+const resolveServerPaymentAmount = async (payload: wexcommerceTypes.CreatePaymentPayload): Promise<number> => {
+  if (payload.orderId) {
+    if (!helper.isValidObjectId(payload.orderId)) {
+      throw new Error('Order id not valid')
+    }
+    const order = await Order.findById(payload.orderId)
+    if (!order) {
+      throw new Error(`Order ${payload.orderId} not found`)
+    }
+    return order.total
+  }
+
+  return orderController.calculateOrderTotal(payload.orderItems, payload.deliveryType)
+}
+
+/**
  * Create Checkout Session.
  *
  * @async
@@ -25,15 +47,17 @@ import * as orderController from './orderController'
 export const createCheckoutSession = async (req: Request, res: Response) => {
   try {
     const stripeAPI = (await import('../payment/stripe.js')).default
+    const payload: wexcommerceTypes.CreatePaymentPayload = req.body
     const {
-      amount,
-      currency,
       locale,
       receiptEmail,
       name,
       description,
       customerName,
-    }: wexcommerceTypes.CreatePaymentPayload = req.body
+    } = payload
+
+    const serverAmount = await resolveServerPaymentAmount(payload)
+    const currency = env.BASE_CURRENCY.toLowerCase()
 
     //
     // 1. Create the customer if he does not already exist
@@ -63,8 +87,8 @@ export const createCheckoutSession = async (req: Request, res: Response) => {
             product_data: {
               name,
             },
-            unit_amount: helper.toCents(amount),
-            currency: currency.toLowerCase(),
+            unit_amount: helper.toCents(serverAmount),
+            currency,
           },
           quantity: 1,
         },
@@ -242,13 +266,15 @@ export const checkCheckoutSession = async (req: Request, res: Response) => {
 export const createPaymentIntent = async (req: Request, res: Response) => {
   try {
     const stripeAPI = (await import('../payment/stripe.js')).default
+    const payload: wexcommerceTypes.CreatePaymentPayload = req.body
     const {
-      amount,
-      currency,
       receiptEmail,
       description,
       customerName,
-    }: wexcommerceTypes.CreatePaymentPayload = req.body
+    } = payload
+
+    const serverAmount = await resolveServerPaymentAmount(payload)
+    const currency = env.BASE_CURRENCY.toLowerCase()
 
     //
     // 1. Create the customer if he does not already exist
@@ -269,12 +295,8 @@ export const createPaymentIntent = async (req: Request, res: Response) => {
     // 2. Create payment intent
     //
     const paymentIntent = await stripeAPI.paymentIntents.create({
-      //
-      // All API requests expect amounts to be provided in a currency’s smallest unit.
-      // For example, to charge 10 USD, provide an amount value of 1000 (that is, 1000 cents).
-      //
-      amount: helper.toCents(amount),
-      currency: currency.toLowerCase(),
+      amount: helper.toCents(serverAmount),
+      currency,
       receipt_email: receiptEmail,
       description,
       customer: customer.id,

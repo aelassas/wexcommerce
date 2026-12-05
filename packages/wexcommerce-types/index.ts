@@ -290,6 +290,9 @@ export interface CreatePaymentPayload {
   customerName: string
   name: string
   description?: string
+  orderId?: string
+  orderItems?: OrderItem[]
+  deliveryType?: string
 }
 
 export interface CreatePayPalOrderPayload {
