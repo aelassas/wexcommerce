@@ -1,5 +1,18 @@
 # Releases
 
+## [wexCommerce 5.1](https://github.com/aelassas/wexcommerce/releases/tag/v5.1) – 2026-12-05
+
+* fix(security): calculate order and payment totals server-side ([GHSA-gx9x-x3m8-hc8r](https://github.com/aelassas/wexcommerce/security/advisories/GHSA-gx9x-x3m8-hc8r), reported by @arpitjain099)
+* chore: upgrade from Next.js 16.4.3 to 16.5.0
+* chore: update dependencies
+
+### Assets
+- [wexcommerce-db.zip](https://github.com/aelassas/wexcommerce/releases/download/v5.1/wexcommerce-db.zip) (5.84 MB)
+
+### Source Code
+- [Source code (zip)](https://api.github.com/repos/aelassas/wexcommerce/zipball/v5.1)
+- [Source code (tar)](https://api.github.com/repos/aelassas/wexcommerce/tarball/v5.1)
+
 ## [wexCommerce 5.0](https://github.com/aelassas/wexcommerce/releases/tag/v5.0) – 2026-11-17
 
 * fix(security): prevent NoSQL operator injection in /api/activate
