@@ -1,5 +1,19 @@
 # Releases
 
+## [wexCommerce 5.2](https://github.com/aelassas/wexcommerce/releases/tag/v5.2) – 2026-12-26
+
+* fix(security): enforce ownership checks in wishlist controller (reported by @ucsurf)
+* ci(release.yml): prevent push race conditions and detached HEAD checkout
+* chore(deps): upgrade Next.js security version (16.4.3 -> 16.5.3)
+* chore(deps): update frontend and admin dependencies
+
+### Assets
+- [wexcommerce-db.zip](https://github.com/aelassas/wexcommerce/releases/download/v5.2/wexcommerce-db.zip) (5.84 MB)
+
+### Source Code
+- [Source code (zip)](https://api.github.com/repos/aelassas/wexcommerce/zipball/v5.2)
+- [Source code (tar)](https://api.github.com/repos/aelassas/wexcommerce/tarball/v5.2)
+
 ## [wexCommerce 5.1](https://github.com/aelassas/wexcommerce/releases/tag/v5.1) – 2026-12-05
 
 * fix(security): calculate order and payment totals server-side ([GHSA-gx9x-x3m8-hc8r](https://github.com/aelassas/wexcommerce/security/advisories/GHSA-gx9x-x3m8-hc8r), reported by @arpitjain099)
