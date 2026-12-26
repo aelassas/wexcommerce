@@ -10,6 +10,43 @@ import User from '../models/User'
 import Cart from '../models/Cart'
 
 /**
+ * Helper to validate and authorize access to user wishlist resources.
+ * Ensures the caller is authenticated and is either an admin or the target owner.
+ *
+ * @param {Request} req
+ * @param {Response} res
+ * @param {string} targetUserId
+ * @returns {mongoose.Types.ObjectId | null}
+ */
+const getAuthorizedWishlistUserId = (
+  req: Request,
+  res: Response,
+  targetUserId: string,
+): mongoose.Types.ObjectId | null => {
+  const sessionUser = req.user
+  if (!sessionUser || !helper.isValidObjectId(sessionUser._id)) {
+    res.status(401).send({ message: 'Unauthorized!' })
+    return null
+  }
+
+  if (!helper.isValidObjectId(targetUserId)) {
+    res.status(400).send(i18n.t('ERROR') + ' Invalid user ID')
+    return null
+  }
+
+  // Non-admin callers can only access their own wishlist resources
+  if (sessionUser.type !== wexcommerceTypes.UserType.Admin) {
+    if (sessionUser._id !== targetUserId) {
+      res.status(403).send('Forbidden: Access denied')
+      return null
+    }
+    return new mongoose.Types.ObjectId(sessionUser._id)
+  }
+
+  return new mongoose.Types.ObjectId(targetUserId)
+}
+
+/**
  * Add item to wishlist.
  *
  * @async
@@ -22,22 +59,23 @@ export const addItem = async (req: Request, res: Response) => {
     const { body }: { body: wexcommerceTypes.AddWishlistItemPayload } = req
     const { userId, productId } = body
 
-    if (!helper.isValidObjectId(userId)) {
-      throw new Error('User Id not valid')
+    const targetUserId = getAuthorizedWishlistUserId(req, res, userId)
+    if (!targetUserId) {
+      return
     }
 
     if (!helper.isValidObjectId(productId)) {
       throw new Error('Product Id not valid')
     }
 
-    const user = await User.findById(userId)
+    const user = await User.findById(targetUserId)
     if (!user) {
       throw new Error(`User ${userId} not found`)
     }
 
-    let wishlist = await Wishlist.findOne({ user: userId })
+    let wishlist = await Wishlist.findOne({ user: targetUserId })
     if (!wishlist) {
-      wishlist = new Wishlist({ user: userId, products: [] })
+      wishlist = new Wishlist({ user: targetUserId, products: [] })
     }
     wishlist.products.push(new mongoose.Types.ObjectId(productId))
     await wishlist.save()
@@ -72,6 +110,10 @@ export const deleteItem = async (req: Request, res: Response) => {
     const wishlist = await Wishlist.findById(wishlistId)
 
     if (wishlist) {
+      if (!getAuthorizedWishlistUserId(req, res, wishlist.user.toString())) {
+        return
+      }
+
       await wishlist.updateOne({ $pull: { products: new mongoose.Types.ObjectId(productId as string) } })
       res.sendStatus(200)
       return
@@ -106,6 +148,10 @@ export const getWishlist = async (req: Request, res: Response) => {
       .lean()
 
     if (wishlist) {
+      if (!getAuthorizedWishlistUserId(req, res, wishlist.user.toString())) {
+        return
+      }
+
       let cartProducts: string[] = []
       if (cartId) {
         if (!helper.isValidObjectId(cartId as string)) {
@@ -118,6 +164,9 @@ export const getWishlist = async (req: Request, res: Response) => {
           .lean()
 
         if (cart) {
+          if (cart.user && !getAuthorizedWishlistUserId(req, res, cart.user.toString())) {
+            return
+          }
           cartProducts = cart.cartItems.map((cartItem) => cartItem.product.toString())
         }
       }
@@ -159,6 +208,10 @@ export const getWishlistCount = async (req: Request, res: Response) => {
     const wishlist = await Wishlist.findById(id)
 
     if (wishlist) {
+      if (!getAuthorizedWishlistUserId(req, res, wishlist.user.toString())) {
+        return
+      }
+
       res.json(wishlist.products.length)
       return
     }
@@ -182,11 +235,12 @@ export const getWishlistId = async (req: Request, res: Response) => {
   try {
     const { user } = req.params
 
-    if (!helper.isValidObjectId(user as string)) {
-      throw new Error('User Id not valid')
+    const targetUserId = getAuthorizedWishlistUserId(req, res, user as string)
+    if (!targetUserId) {
+      return
     }
 
-    const wishlist = await Wishlist.findOne({ user })
+    const wishlist = await Wishlist.findOne({ user: targetUserId })
 
     if (wishlist) {
       res.json(wishlist._id.toString())
@@ -219,6 +273,10 @@ export const clearWishlist = async (req: Request, res: Response) => {
     const wishlist = await Wishlist.findById(id)
 
     if (wishlist) {
+      if (!getAuthorizedWishlistUserId(req, res, wishlist.user.toString())) {
+        return
+      }
+
       wishlist.products = []
       await wishlist.save()
       res.sendStatus(200)
@@ -227,7 +285,7 @@ export const clearWishlist = async (req: Request, res: Response) => {
 
     res.sendStatus(204)
   } catch (err) {
-    logger.error(`[wishlist.getWishlistId] ${i18n.t('DB_ERROR')}`, err)
+    logger.error(`[wishlist.clearWishlist] ${i18n.t('DB_ERROR')}`, err)
     res.status(400).send(i18n.t('DB_ERROR') + err)
   }
 }
@@ -244,10 +302,23 @@ export const update = async (req: Request, res: Response) => {
   try {
     const { id, user } = req.params
 
+    if (!helper.isValidObjectId(id as string)) {
+      throw new Error('Wishlist Id not valid')
+    }
+
+    const targetUserId = getAuthorizedWishlistUserId(req, res, user as string)
+    if (!targetUserId) {
+      return
+    }
+
     const wishlist = await Wishlist.findById(id)
 
     if (wishlist) {
-      wishlist.user = new mongoose.Types.ObjectId(user as string)
+      if (!getAuthorizedWishlistUserId(req, res, wishlist.user.toString())) {
+        return
+      }
+
+      wishlist.user = targetUserId
       await wishlist.save()
 
       res.sendStatus(200)
@@ -255,7 +326,7 @@ export const update = async (req: Request, res: Response) => {
     }
     res.sendStatus(204)
   } catch (err) {
-    logger.error(`[cart.update] ${i18n.t('DB_ERROR')}`, err)
+    logger.error(`[wishlist.update] ${i18n.t('DB_ERROR')}`, err)
     res.status(400).send(i18n.t('DB_ERROR') + err)
   }
 }
@@ -276,11 +347,12 @@ export const check = async (req: Request, res: Response) => {
       throw new Error('Wishlist Id not valid')
     }
 
-    if (!helper.isValidObjectId(user as string)) {
-      throw new Error('User Id not valid')
+    const targetUserId = getAuthorizedWishlistUserId(req, res, user as string)
+    if (!targetUserId) {
+      return
     }
 
-    const wishlist = await Wishlist.findOne({ user, _id: id })
+    const wishlist = await Wishlist.findOne({ user: targetUserId, _id: id })
 
     if (wishlist) {
       res.sendStatus(200)
@@ -289,7 +361,7 @@ export const check = async (req: Request, res: Response) => {
 
     res.sendStatus(204)
   } catch (err) {
-    logger.error(`[cart.update] ${i18n.t('DB_ERROR')}`, err)
+    logger.error(`[wishlist.check] ${i18n.t('DB_ERROR')}`, err)
     res.status(400).send(i18n.t('DB_ERROR') + err)
   }
 }

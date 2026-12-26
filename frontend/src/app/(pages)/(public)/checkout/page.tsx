@@ -28,7 +28,7 @@ import {
   EmbeddedCheckout,
 } from '@stripe/react-stripe-js'
 import { loadStripe } from '@stripe/stripe-js'
-import { PayPalButtons } from '@paypal/react-paypal-js'
+import { PayPalButtons } from '@paypal/react-paypal-js/sdk-v5'
 import slugify from '@sindresorhus/slugify'
 import * as wexcommerceTypes from ':wexcommerce-types'
 import * as wexcommerceHelper from ':wexcommerce-helper'

@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
-import { PayPalScriptProvider } from '@paypal/react-paypal-js'
+import { PayPalScriptProvider } from '@paypal/react-paypal-js/sdk-v5'
 import * as wexcommerceTypes from ':wexcommerce-types'
 import env from '@/config/env.config'
 import * as PayPalService from '@/lib/PayPalService'

@@ -8,6 +8,8 @@ import app from '../src/app'
 import * as env from '../src/config/env.config'
 import Product from '../src/models/Product'
 import Wishlist from '../src/models/Wishlist'
+import User from '../src/models/User'
+import Cart from '../src/models/Cart'
 
 let PRODUCT1_ID: string
 let PRODUCT2_ID: string
@@ -336,5 +338,174 @@ describe('GET /api/check-wishlist/:id/:user', () => {
       .get(`/api/check-wishlist/${WISHLIST_ID}/0`)
       .set(env.X_ACCESS_TOKEN, token)
     expect(res.statusCode).toBe(400)
+  })
+})
+
+describe('Wishlist authorization security', () => {
+  let victimUserId: string
+  let otherUserId: string
+  let otherUserToken: string
+  let ownerToken: string
+  let victimWishlistId: string
+  let otherCartId: string
+
+  beforeAll(async () => {
+    const victimUser = new User({
+      fullName: 'Victim User',
+      email: testHelper.GetRandomEmail(),
+      language: testHelper.LANGUAGE,
+      type: wexcommerceTypes.UserType.User,
+    })
+    await victimUser.save()
+    victimUserId = victimUser._id.toString()
+
+    const otherUser = new User({
+      fullName: 'Other User',
+      email: testHelper.GetRandomEmail(),
+      language: testHelper.LANGUAGE,
+      type: wexcommerceTypes.UserType.User,
+    })
+    await otherUser.save()
+    otherUserId = otherUser._id.toString()
+
+    otherUserToken = await testHelper.generateToken(otherUserId)
+    ownerToken = await testHelper.generateToken(victimUserId)
+
+    const victimWishlist = new Wishlist({ user: victimUserId, products: [PRODUCT1_ID] })
+    await victimWishlist.save()
+    victimWishlistId = victimWishlist._id.toString()
+
+    const otherCart = new Cart({ user: otherUserId, cartItems: [] })
+    await otherCart.save()
+    otherCartId = otherCart._id.toString()
+  })
+
+  afterAll(async () => {
+    await Wishlist.deleteOne({ _id: victimWishlistId })
+    await Cart.deleteOne({ _id: otherCartId })
+    await User.deleteMany({ _id: { $in: [victimUserId, otherUserId] } })
+  })
+
+  it('forbids another regular user from accessing or modifying the victim wishlist', async () => {
+    // addItem
+    let res = await request(app)
+      .post('/api/add-wishlist-item')
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+      .send({ userId: victimUserId, productId: PRODUCT2_ID })
+    expect(res.statusCode).toBe(403)
+
+    // deleteItem
+    res = await request(app)
+      .delete(`/api/delete-wishlist-item/${victimWishlistId}/${PRODUCT1_ID}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // getWishlist
+    res = await request(app)
+      .get(`/api/wishlist/${victimWishlistId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // getWishlistCount
+    res = await request(app)
+      .get(`/api/wishlist-count/${victimWishlistId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // getWishlistId
+    res = await request(app)
+      .get(`/api/wishlist-id/${victimUserId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // clearWishlist
+    res = await request(app)
+      .delete(`/api/clear-wishlist/${victimWishlistId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // update (transfer victim wishlist to attacker)
+    res = await request(app)
+      .put(`/api/update-wishlist/${victimWishlistId}/${otherUserId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // update (transfer victim wishlist to victim while authenticated as attacker)
+    res = await request(app)
+      .put(`/api/update-wishlist/${victimWishlistId}/${victimUserId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // check
+    res = await request(app)
+      .get(`/api/check-wishlist/${victimWishlistId}/${victimUserId}`)
+      .set(env.X_ACCESS_TOKEN, otherUserToken)
+    expect(res.statusCode).toBe(403)
+
+    // Verify victim wishlist remains intact
+    const victimWishlist = await Wishlist.findById(victimWishlistId)
+    expect(victimWishlist).not.toBeNull()
+    expect(victimWishlist!.user.toString()).toBe(victimUserId)
+    expect(victimWishlist!.products.map((p) => p.toString())).toStrictEqual([PRODUCT1_ID])
+  })
+
+  it('forbids reading another user cartId via getWishlist', async () => {
+    const res = await request(app)
+      .get(`/api/wishlist/${victimWishlistId}?cartId=${otherCartId}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(403)
+  })
+
+  it('allows the owner to access and modify their own wishlist', async () => {
+    // getWishlistId
+    let res = await request(app)
+      .get(`/api/wishlist-id/${victimUserId}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toBe(victimWishlistId)
+
+    // getWishlist
+    res = await request(app)
+      .get(`/api/wishlist/${victimWishlistId}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(200)
+
+    // getWishlistCount
+    res = await request(app)
+      .get(`/api/wishlist-count/${victimWishlistId}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toBe(1)
+
+    // check
+    res = await request(app)
+      .get(`/api/check-wishlist/${victimWishlistId}/${victimUserId}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(200)
+
+    // addItem
+    res = await request(app)
+      .post('/api/add-wishlist-item')
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+      .send({ userId: victimUserId, productId: PRODUCT2_ID })
+    expect(res.statusCode).toBe(200)
+
+    // deleteItem
+    res = await request(app)
+      .delete(`/api/delete-wishlist-item/${victimWishlistId}/${PRODUCT2_ID}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(200)
+
+    // clearWishlist
+    res = await request(app)
+      .delete(`/api/clear-wishlist/${victimWishlistId}`)
+      .set(env.X_ACCESS_TOKEN, ownerToken)
+    expect(res.statusCode).toBe(200)
+  })
+
+  it('rejects unauthenticated requests to wishlist endpoints', async () => {
+    const res = await request(app)
+      .get(`/api/wishlist/${victimWishlistId}`)
+    expect(res.statusCode).toBe(403)
   })
 })
