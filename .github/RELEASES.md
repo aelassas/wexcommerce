@@ -1,5 +1,17 @@
 # Releases
 
+## [wexCommerce 5.3](https://github.com/aelassas/wexcommerce/releases/tag/v5.3) – 2026-12-30
+
+* fix(security): prevent checkout session and payment reuse
+* ci(bump-version.yml): prevent push race conditions with concurrency and retry loop
+
+### Assets
+- [wexcommerce-db.zip](https://github.com/aelassas/wexcommerce/releases/download/v5.3/wexcommerce-db.zip) (5.84 MB)
+
+### Source Code
+- [Source code (zip)](https://api.github.com/repos/aelassas/wexcommerce/zipball/v5.3)
+- [Source code (tar)](https://api.github.com/repos/aelassas/wexcommerce/tarball/v5.3)
+
 ## [wexCommerce 5.2](https://github.com/aelassas/wexcommerce/releases/tag/v5.2) – 2026-12-26
 
 * fix(security): enforce ownership checks in wishlist controller (reported by @ucsurf)
