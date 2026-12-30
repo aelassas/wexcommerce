@@ -590,6 +590,104 @@ describe('POST /api/check-checkout-session/:sessionId', () => {
   })
 })
 
+it('should reject reusing a paid checkout session payment intent for another order', async () => {
+  const baseCurrency = env.BASE_CURRENCY.toLowerCase()
+  const sessionId = nanoid()
+  const paymentIntentId = `pi_${nanoid()}`
+  const expireAt = new Date()
+  expireAt.setSeconds(expireAt.getSeconds() + env.ORDER_EXPIRE_AT)
+
+  const user = new User({
+    fullName: 'replay user',
+    email: testHelper.GetRandomEmail(),
+    language: testHelper.LANGUAGE,
+    type: wexcommerceTypes.UserType.User,
+  })
+  await user.save()
+
+  const product = new Product({
+    name: 'Replay Test Product',
+    description: 'Description',
+    categories: [testHelper.GetRandromObjectIdAsString()],
+    price: 300,
+    quantity: 5,
+  })
+  await product.save()
+
+  const orderItem1 = new OrderItem({ product: product._id.toString(), quantity: 1 })
+  await orderItem1.save()
+  const orderItem2 = new OrderItem({ product: product._id.toString(), quantity: 1 })
+  await orderItem2.save()
+
+  const deliveryType = (await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Shipping }))?._id
+  const paymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.CreditCard }))?._id
+
+  const firstOrder = new Order({
+    user: user._id.toString(),
+    deliveryType,
+    paymentType,
+    total: 300,
+    status: wexcommerceTypes.OrderStatus.Pending,
+    orderItems: [orderItem1._id.toString()],
+    expireAt,
+    sessionId,
+  })
+  await firstOrder.save()
+
+  const secondOrder = new Order({
+    user: user._id.toString(),
+    deliveryType,
+    paymentType,
+    total: 300,
+    status: wexcommerceTypes.OrderStatus.Pending,
+    orderItems: [orderItem2._id.toString()],
+    expireAt,
+    sessionId,
+  })
+  await secondOrder.save()
+
+  try {
+    jest.resetModules()
+    await jest.unstable_mockModule('../src/payment/stripe.js', () => ({
+      default: {
+        checkout: {
+          sessions: {
+            retrieve: jest.fn(() => Promise.resolve({
+              payment_status: 'paid',
+              amount_total: 30000,
+              currency: baseCurrency,
+              payment_intent: paymentIntentId,
+            })),
+          },
+        },
+      },
+    }))
+
+    // First order succeeds and binds paymentIntentId
+    const firstRes = await request(app).post(`/api/check-checkout-session/${sessionId}`)
+    expect(firstRes.statusCode).toBe(200)
+    const savedFirst = await Order.findById(firstOrder._id)
+    expect(savedFirst?.status).toBe(wexcommerceTypes.OrderStatus.Paid)
+    expect(savedFirst?.paymentIntentId).toBe(paymentIntentId)
+
+    // Second order using the same session/payment_intent is rejected
+    const secondRes = await request(app).post(`/api/check-checkout-session/${sessionId}`)
+    expect(secondRes.statusCode).toBe(400)
+    expect(secondRes.text).toContain('already been used')
+    const savedSecond = await Order.findById(secondOrder._id)
+    expect(savedSecond?.status).toBe(wexcommerceTypes.OrderStatus.Pending)
+  } finally {
+    await testHelper.deleteNotifications(firstOrder._id.toString())
+    await Order.deleteMany({ _id: { $in: [firstOrder._id, secondOrder._id] } })
+    await OrderItem.deleteMany({ _id: { $in: [orderItem1._id, orderItem2._id] } })
+    await product.deleteOne()
+    await user.deleteOne()
+    await Notification.deleteMany({ user: user._id.toString() })
+    await NotificationCounter.deleteMany({ user: user._id.toString() })
+    jest.resetModules()
+  }
+})
+
 describe('POST /api/create-payment-intent', () => {
   it('should create payment intents', async () => {
     const product = new Product({

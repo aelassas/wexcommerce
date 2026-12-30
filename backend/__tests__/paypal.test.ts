@@ -220,6 +220,16 @@ describe('POST /api/check-paypal-order/:orderId/:paypalOrderId', () => {
       expect(res.statusCode).toBe(400)
       expect(res.text).toBe('Order ID mismatch')
 
+      // test failure (missing invoice id)
+      mockGetOrder.mockImplementation(() => Promise.resolve(mockPayPalOrder({}, {
+        invoice_id: undefined,
+      })))
+
+      res = await request(app)
+        .post(`/api/check-paypal-order/${order._id.toString()}/${paypalOrderId}`)
+      expect(res.statusCode).toBe(400)
+      expect(res.text).toBe('Order ID mismatch')
+
       // test failure (settings not found)
       await order.deleteOne()
       order = new Order({

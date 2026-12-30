@@ -108,8 +108,8 @@ export const checkPayPalOrder = async (req: Request, res: Response) => {
     const paidCurrency = purchaseUnit?.amount?.currency_code
     const invoiceId = purchaseUnit?.invoice_id
 
-    // Check for invoice / order reference mismatch
-    if (invoiceId && invoiceId !== orderId) {
+    // Require invoice_id to match orderId so an order cannot confirm another order
+    if (!invoiceId || invoiceId !== orderId) {
       logger.error(`[paypal.checkPayPalOrder] Order ID mismatch. Expected ${orderId}, got ${invoiceId}`)
       res.status(400).send('Order ID mismatch')
       return
@@ -188,7 +188,7 @@ export const checkPayPalOrder = async (req: Request, res: Response) => {
       } catch (notifyErr) {
         logger.error(`[paypal.checkPayPalOrder] Order ${order._id.toString()} paid, but sending emails or notifications failed`, notifyErr)
       }
-      
+
       res.sendStatus(200)
       return
     }

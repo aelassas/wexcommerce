@@ -19,6 +19,7 @@ import Setting from '../src/models/Setting'
 import * as orderController from '../src/controllers/orderController'
 import Notification from '../src/models/Notification'
 import NotificationCounter from '../src/models/NotificationCounter'
+import { nanoid } from 'nanoid'
 
 const CATEGORY_ID = testHelper.GetRandromObjectIdAsString()
 let USER_ID: string
@@ -231,6 +232,7 @@ describe('POST /api/checkout', () => {
 
     // test success (stripe and user verified)
     await User.updateOne({ _id: USER_ID }, { verified: true })
+    payload.sessionId = nanoid()
     res = await request(app)
       .post('/api/checkout')
       .send(payload)
@@ -407,6 +409,44 @@ describe('POST /api/checkout', () => {
     })
     jest.restoreAllMocks()
     jest.resetModules()
+  })
+
+  it('should reject checkout if sessionId is already used by another order', async () => {
+    const shippingDelivery = (await DeliveryType.findOne({ name: wexcommerceTypes.DeliveryType.Shipping }))!
+    const creditCardPaymentType = (await PaymentType.findOne({ name: wexcommerceTypes.PaymentType.CreditCard }))!
+    const sessionId = `cs_test_${testHelper.GetRandromObjectIdAsString()}`
+
+    const payload: wexcommerceTypes.CheckoutPayload = {
+      order: {
+        user: USER_ID,
+        deliveryType: shippingDelivery._id.toString(),
+        paymentType: creditCardPaymentType._id.toString(),
+        total: 10,
+        status: wexcommerceTypes.OrderStatus.Pending,
+        orderItems: [{ product: PRODUCT_ID, quantity: 1 }],
+      },
+      sessionId,
+    }
+
+    const firstRes = await request(app)
+      .post('/api/checkout')
+      .send(payload)
+    expect(firstRes.statusCode).toBe(200)
+    const firstOrder = await Order.findById(firstRes.body.orderId)
+
+    try {
+      const secondRes = await request(app)
+        .post('/api/checkout')
+        .send(payload)
+      expect(secondRes.statusCode).toBe(400)
+      expect(secondRes.text).toContain('already been used')
+    } finally {
+      if (firstOrder) {
+        await testHelper.deleteNotifications(firstOrder._id.toString())
+        await OrderItem.deleteMany({ _id: { $in: firstOrder.orderItems as mongoose.Types.ObjectId[] } })
+        await firstOrder.deleteOne()
+      }
+    }
   })
 })
 

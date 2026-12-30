@@ -323,6 +323,13 @@ export const checkout = async (req: Request, res: Response) => {
         _order.status = wexcommerceTypes.OrderStatus.Paid
         paidViaPaymentIntent = true
       } else {
+        if (body.sessionId) {
+          const existingSessionOrder = await Order.exists({ sessionId: body.sessionId })
+          if (existingSessionOrder) {
+            throw new Error(`Checkout session ${body.sessionId} has already been used`)
+          }
+        }
+
         //
         // Orders created from checkout with Stripe/PayPal are temporary
         // and are automatically deleted if the payment checkout session expires.
